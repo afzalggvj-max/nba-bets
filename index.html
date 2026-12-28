@@ -196,4 +196,293 @@
       { id: "15", abbr: "MIL", name: "Milwaukee Bucks" },
       { id: "16", abbr: "MIN", name: "Minnesota Timberwolves" },
       { id: "3", abbr: "NOP", name: "New Orleans Pelicans" },
-      { id: "18
+      { id: "18", abbr: "NYK", name: "New York Knicks" },
+      { id: "25", abbr: "OKC", name: "Oklahoma City Thunder" },
+      { id: "19", abbr: "ORL", name: "Orlando Magic" },
+      { id: "20", abbr: "PHI", name: "Philadelphia 76ers" },
+      { id: "21", abbr: "PHX", name: "Phoenix Suns" },
+      { id: "22", abbr: "POR", name: "Portland Trail Blazers" },
+      { id: "23", abbr: "SAC", name: "Sacramento Kings" },
+      { id: "24", abbr: "SAS", name: "San Antonio Spurs" },
+      { id: "28", abbr: "TOR", name: "Toronto Raptors" },
+      { id: "26", abbr: "UTA", name: "Utah Jazz" },
+      { id: "27", abbr: "WAS", name: "Washington Wizards" }
+    ];
+
+    const STORAGE_ROSTERS = "nba_rosters_v1";
+    const STORAGE_BETS = "nba_bets_v1";
+
+    let rosters = JSON.parse(localStorage.getItem(STORAGE_ROSTERS) || "{}");
+    let bets = JSON.parse(localStorage.getItem(STORAGE_BETS) || "[]");
+    let view = { mode: "teams", teamId: null, search: "" };
+    let pendingPlayer = null;
+
+    const app = document.getElementById("app");
+    const statusText = document.getElementById("statusText");
+    const betsCountEl = document.getElementById("betsCount");
+    const betModal = document.getElementById("betModal");
+    const toastEl = document.getElementById("toast");
+
+    function showToast(msg) {
+      toastEl.textContent = msg;
+      toastEl.classList.add("show");
+      clearTimeout(showToast._t);
+      showToast._t = setTimeout(() => toastEl.classList.remove("show"), 3200);
+    }
+
+    function persist() {
+      localStorage.setItem(STORAGE_ROSTERS, JSON.stringify(rosters));
+      localStorage.setItem(STORAGE_BETS, JSON.stringify(bets));
+      betsCountEl.textContent = String(bets.length);
+    }
+
+    function applyRosterAndPruneBets(teamId, newPlayers) {
+      const validIds = new Set(newPlayers.map(p => String(p.id)));
+      const validNames = new Set(newPlayers.map(p => p.name.trim().toLowerCase()));
+      const before = bets.length;
+
+      bets = bets.filter(b => {
+        if (String(b.teamId) !== String(teamId)) return true;
+        const idOk = b.playerId && validIds.has(String(b.playerId));
+        const nameOk = b.playerName && validNames.has(b.playerName.trim().toLowerCase());
+        return idOk || nameOk;
+      });
+
+      const removed = before - bets.length;
+      if (removed > 0) {
+        showToast("Αφαιρέθηκαν " + removed + " bets λόγω αλλαγών στο ρόστερ");
+      }
+    }
+
+    async function syncTeam(teamId, silent = false) {
+      const team = TEAMS.find(t => t.id === String(teamId));
+      if (!team) return;
+      if (!silent) statusText.textContent = "Φόρτωση " + team.name + "...";
+
+      try {
+        const res = await fetch("/api/roster?teamId=" + encodeURIComponent(teamId));
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        const data = await res.json();
+        const players = Array.isArray(data.players) ? data.players : [];
+
+        rosters[teamId] = { updatedAt: data.updatedAt || new Date().toISOString(), players };
+        applyRosterAndPruneBets(teamId, players);
+        persist();
+
+        if (!silent) {
+          statusText.textContent = "Ενημερώθηκε: " + team.name + " (" + players.length + " παίκτες)";
+          showToast(team.abbr + ": " + players.length + " παίκτες");
+        }
+      } catch (err) {
+        if (!silent) {
+          statusText.textContent = "Σφάλμα συγχρονισμού " + team.abbr;
+          showToast("Αποτυχία φόρτωσης " + team.abbr);
+        }
+      }
+      render();
+    }
+
+    async function syncAllTeams() {
+      statusText.textContent = "Συγχρονισμός όλων των ομάδων...";
+      for (const team of TEAMS) {
+        await syncTeam(team.id, true);
+      }
+      statusText.textContent = "Ολοκληρώθηκε ο συγχρονισμός των 30 ομάδων";
+      showToast("Όλα τα ρόστερ ενημερώθηκαν");
+      render();
+    }
+
+    function openModal(team, player) {
+      pendingPlayer = { team, player };
+      document.getElementById("modalPlayerName").textContent = player.name;
+      document.getElementById("modalTeamName").textContent = team.name;
+      document.getElementById("lineInput").value = "";
+      betModal.classList.add("open");
+      document.getElementById("lineInput").focus();
+    }
+
+    function closeModal() {
+      betModal.classList.remove("open");
+      pendingPlayer = null;
+    }
+
+    function renderTeams() {
+      const q = view.search.trim().toLowerCase();
+      const filtered = TEAMS.filter(t =>
+        t.name.toLowerCase().includes(q) || t.abbr.toLowerCase().includes(q)
+      );
+
+      app.innerHTML =
+        '<input class="search" id="teamSearch" placeholder="Αναζήτηση ομάδας (π.χ. Lakers, BOS, Bucks)..." value="' + view.search + '" />' +
+        '<div class="grid">' +
+          filtered.map(t => {
+            const count = rosters[t.id]?.players?.length || 0;
+            const badgeText = count ? (count + " παίκτες") : "Χωρίς cache";
+            return (
+              '<div class="team-card" data-team="' + t.id + '">' +
+                '<div>' +
+                  '<div style="font-weight:700">' + t.name + '</div>' +
+                  '<div class="subtitle">' + t.abbr + '</div>' +
+                '</div>' +
+                '<span class="badge">' + badgeText + '</span>' +
+              '</div>'
+            );
+          }).join("") +
+        '</div>';
+
+      document.getElementById("teamSearch").addEventListener("input", (e) => {
+        view.search = e.target.value;
+        renderTeams();
+      });
+
+      app.querySelectorAll(".team-card").forEach(el => {
+        el.addEventListener("click", async () => {
+          const teamId = el.dataset.team;
+          view = { mode: "roster", teamId, search: "" };
+          render();
+          if (!rosters[teamId]?.players?.length) {
+            await syncTeam(teamId);
+          }
+        });
+      });
+    }
+
+    function renderRoster() {
+      const team = TEAMS.find(t => t.id === view.teamId);
+      const players = rosters[view.teamId]?.players || [];
+
+      app.innerHTML =
+        '<div class="row" style="justify-content:space-between;margin-bottom:12px">' +
+          '<button id="backTeamsBtn">← Ομάδες</button>' +
+          '<button id="refreshTeamBtn">Ανανέωση Ρόστερ</button>' +
+        '</div>' +
+        '<h2 style="margin:4px 0">' + team.name + '</h2>' +
+        '<div class="subtitle" style="margin-bottom:12px">' + players.length + ' παίκτες</div>' +
+        '<div class="list">' +
+          (players.length ? players.map(p => {
+            const meta = (p.position || "-") + (p.jersey ? " #" + p.jersey : "");
+            return (
+              '<div class="player-card" data-pid="' + p.id + '">' +
+                '<div>' +
+                  '<div style="font-weight:600">' + p.name + '</div>' +
+                  '<div class="subtitle">' + meta + '</div>' +
+                '</div>' +
+                '<span class="badge">Bet</span>' +
+              '</div>'
+            );
+          }).join("") : '<div class="team-card">Πάτα «Ανανέωση Ρόστερ» για φόρτωση από το ESPN.</div>') +
+        '</div>';
+
+      document.getElementById("backTeamsBtn").addEventListener("click", () => {
+        view = { mode: "teams", teamId: null, search: "" };
+        render();
+      });
+
+      document.getElementById("refreshTeamBtn").addEventListener("click", () => syncTeam(team.id));
+
+      app.querySelectorAll(".player-card").forEach(el => {
+        el.addEventListener("click", () => {
+          const player = players.find(p => String(p.id) === String(el.dataset.pid));
+          if (player) openModal(team, player);
+        });
+      });
+    }
+
+    function renderBets() {
+      const grouped = new Map();
+      for (const b of bets) {
+        if (!grouped.has(b.teamId)) grouped.set(b.teamId, []);
+        grouped.get(b.teamId).push(b);
+      }
+
+      app.innerHTML =
+        '<div class="row" style="justify-content:space-between;margin-bottom:12px">' +
+          '<button id="backFromBetsBtn">← Ομάδες</button>' +
+          (bets.length ? '<button class="danger" id="clearAllBetsBtn">Διαγραφή Όλων</button>' : '') +
+        '</div>' +
+        '<h2 style="margin:4px 0 12px">Αποθηκευμένα Bets</h2>' +
+        (!bets.length
+          ? '<div class="team-card">Δεν έχεις αποθηκεύσει bets ακόμα.</div>'
+          : '<div class="list">' +
+              Array.from(grouped.entries()).map(([teamId, items]) => {
+                const team = TEAMS.find(t => t.id === String(teamId));
+                return (
+                  '<div class="group-card">' +
+                    '<div style="font-weight:700;margin-bottom:6px">' + (team ? team.name : teamId) + '</div>' +
+                    items.map(b => (
+                      '<div class="bet-item">' +
+                        '<div>' +
+                          '<div style="font-weight:600">' + b.playerName + '</div>' +
+                          '<div class="subtitle">' + b.stat + ': <strong>' + b.line + '</strong></div>' +
+                        '</div>' +
+                        '<button class="danger" data-delete-bet="' + b.id + '">Διαγραφή</button>' +
+                      '</div>'
+                    )).join("") +
+                  '</div>'
+                );
+              }).join("") +
+            '</div>');
+
+      document.getElementById("backFromBetsBtn").addEventListener("click", () => {
+        view = { mode: "teams", teamId: null, search: "" };
+        render();
+      });
+
+      app.querySelectorAll("[data-delete-bet]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          const id = btn.dataset.deleteBet;
+          bets = bets.filter(b => b.id !== id);
+          persist();
+          renderBets();
+          showToast("Το bet διαγράφηκε");
+        });
+      });
+
+      const clearBtn = document.getElementById("clearAllBetsBtn");
+      if (clearBtn) {
+        clearBtn.addEventListener("click", () => {
+          bets = [];
+          persist();
+          renderBets();
+          showToast("Όλα τα bets διαγράφηκαν");
+        });
+      }
+    }
+
+    function render() {
+      betsCountEl.textContent = String(bets.length);
+      if (view.mode === "roster") return renderRoster();
+      if (view.mode === "bets") return renderBets();
+      return renderTeams();
+    }
+
+    document.getElementById("syncAllBtn").addEventListener("click", syncAllTeams);
+    document.getElementById("openBetsBtn").addEventListener("click", () => {
+      view = { mode: "bets", teamId: null, search: "" };
+      render();
+    });
+    document.getElementById("cancelModalBtn").addEventListener("click", closeModal);
+    document.getElementById("saveBetBtn").addEventListener("click", () => {
+      if (!pendingPlayer) return;
+      const stat = document.getElementById("statSelect").value;
+      const line = document.getElementById("lineInput").value.trim();
+      if (!line) return showToast("Γράψε έναν αριθμό");
+
+      bets.push({
+        id: Date.now() + "_" + Math.random().toString(36).slice(2, 7),
+        teamId: String(pendingPlayer.team.id),
+        playerId: String(pendingPlayer.player.id),
+        playerName: pendingPlayer.player.name,
+        stat,
+        line
+      });
+      persist();
+      closeModal();
+      showToast("Αποθηκεύτηκε: " + pendingPlayer.player.name + " (" + stat + " " + line + ")");
+      render();
+    });
+
+    render();
+  </script>
+</body>
+</html>
